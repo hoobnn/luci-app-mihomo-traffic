@@ -9,6 +9,20 @@ import { cursor } from 'uci';
 // 环境变量只给测试用，正常运行都走默认路径
 export const DATA_DIR = getenv('MIHOMO_TRAFFIC_DATA') ?? '/etc/mihomo-traffic';
 export const CUR_FILE = getenv('MIHOMO_TRAFFIC_CUR') ?? '/tmp/mihomo-traffic.cur';
+export const LIVE_FILE = CUR_FILE + '.live';
+
+// 同目录替换，rpcd 只会读到完整快照
+export function save_snapshot(path, data) {
+	let tmp = path + '.tmp';
+	let body = sprintf('%J', data);
+	let f = fs.open(tmp, 'w', 0600);
+	if (!f) return;
+	let n = f.write(body);
+	f.close();
+	if (n == length(body))
+		fs.rename(tmp, path);
+};
+
 export const KEEP_DAYS = 30;
 
 // Inner 连接（链式代理承载、DoH 等）与设备连接是同一份流量，统计合计时剔除
@@ -47,22 +61,26 @@ export const HOURLY_MAX = 72;
 export const SMALL = '(小流量)';
 const SMALL_BYTES = 1e6;	// 日汇总里，单日不足 1MB 的目标并入同设备同节点的 SMALL 行
 
-function read_tsv(path, cb) {
-	for (let line in split(fs.readfile(path) ?? '', '\n')) {
+function read_tsv(path, cb, header) {
+	let body = fs.readfile(path) ?? '';
+	if (header && substr(body, 0, length(header)) != header)
+		return false;
+	for (let line in split(body, '\n')) {
 		let f = split(line, '\t');
 		if (length(f) >= 5)
 			cb(f);
 	}
+	return true;
 }
 
 // 已结束那一天的日汇总：src \t node \t host \t up \t down。按需生成，原始 tsv 更新过就重建
-function day_rows(day) {
+// v1 在已有小流量行超过 1 MB 时可能漏计，首次读取从原始归档重建
+const DAY_HEADER = '# v2\n';
+function day_rows(day, emit) {
 	let tsv = `${DATA_DIR}/${day}.tsv`, sum = `${DATA_DIR}/${day}.day`;
-	let rows = [];
-	if ((fs.stat(sum)?.mtime ?? -1) >= (fs.stat(tsv)?.mtime ?? 0)) {
-		read_tsv(sum, (f) => push(rows, [day, f[0], f[1], f[2], f[3], f[4]]));
-		return rows;
-	}
+	if ((fs.stat(sum)?.mtime ?? -1) >= (fs.stat(tsv)?.mtime ?? 0) &&
+	    read_tsv(sum, (f) => emit([day, f[0], f[1], f[2], f[3], f[4]]), DAY_HEADER))
+		return;
 
 	let agg = {};
 	read_tsv(tsv, (f) => {
@@ -74,61 +92,63 @@ function day_rows(day) {
 	});
 	let kept = {};
 	for (let k, a in agg) {
-		if (a[0] + a[1] >= SMALL_BYTES) {
-			kept[k] = a;
-			continue;
+		if (a[0] + a[1] < SMALL_BYTES) {
+			let p = split(k, '\t');
+			k = `${p[0]}\t${p[1]}\t${SMALL}`;
 		}
-		let p = split(k, '\t');
-		let sk = `${p[0]}\t${p[1]}\t${SMALL}`;
-		let b = kept[sk] ??= [0, 0];
+		let b = kept[k] ??= [0, 0];
 		b[0] += a[0]; b[1] += a[1];
 	}
 
-	let out = '';
+	let out = [DAY_HEADER];
 	for (let k, a in kept) {
-		out += sprintf('%s\t%d\t%d\n', k, a[0], a[1]);
+		push(out, sprintf('%s\t%d\t%d\n', k, a[0], a[1]));
 		let p = split(k, '\t');
-		push(rows, [day, p[0], p[1], p[2], a[0], a[1]]);
+		emit([day, p[0], p[1], p[2], a[0], a[1]]);
 	}
-	fs.writefile(`${sum}.tmp`, out);
-	fs.rename(`${sum}.tmp`, sum);
-	return rows;
+	let body = join('', out);
+	if (fs.writefile(`${sum}.tmp`, body) == length(body))
+		fs.rename(`${sum}.tmp`, sum);
 }
 
-// 读出查询范围内的全部记录（含当前小时快照），每条为 [时段, src, node, host, up, down]
-// 时段按小时（hours <= HOURLY_MAX）或按天；返回 since、first（不论过滤条件，范围内最早有数据的时段）、step 和 rows
-function load_rows(hours) {
+// 逐日处理查询范围内的记录（含当前小时快照），每条为 [时段, src, node, host, up, down]
+// 时段按小时（hours <= HOURLY_MAX）或按天；返回 since、first（不论过滤条件，范围内最早有数据的时段） 和 step
+function load_rows(hours, consume) {
 	let daily = hours > HOURLY_MAX;
-	let since = hour_of(time() - hours * 3600);
-	let today = substr(hour_of(time()), 0, 10);
-	if (daily)
-		since = substr(since, 0, 10);
+	let now = time(), end = hour_of(now);
+	let today = substr(end, 0, 10);
+	// 当前小时或当天占一个时间桶
+	let since = daily ? substr(hour_of(now - int((hours - 1) / 24) * 86400), 0, 10)
+		: hour_of(now - (hours - 1) * 3600);
 
-	let rows = [];
+	let first;
+	function emit(row) {
+		if (first == null || row[0] < first)
+			first = row[0];
+		consume(row);
+	}
 	for (let name in sort(fs.lsdir(DATA_DIR) ?? [])) {
 		let m = match(name, /^(\d{4}-\d{2}-\d{2})\.tsv$/);
-		if (!m || m[1] < substr(since, 0, 10))
+		if (!m || m[1] < substr(since, 0, 10) || m[1] > today)
 			continue;
 		if (daily && m[1] < today)
-			push(rows, ...day_rows(m[1]));
+			day_rows(m[1], emit);
 		else
 			read_tsv(`${DATA_DIR}/${name}`, (f) => {
-				if (length(f) == 6 && f[0] >= since)
-					push(rows, daily ? [m[1], f[1], f[2], f[3], f[4], f[5]] : f);
+				if (length(f) == 6 && f[0] >= since && f[0] <= end)
+					emit(daily ? [m[1], f[1], f[2], f[3], f[4], f[5]] : f);
 			});
 	}
-	let cur = json(fs.readfile(CUR_FILE) ?? 'null');
+	let cur;
+	try { cur = json(fs.readfile(CUR_FILE) ?? 'null'); } catch (e) { cur = null; }
+	if (cur && (cur.hour < since || cur.hour > end))
+		cur = null;
 	let cur_bucket = cur?.hour ? (daily ? substr(cur.hour, 0, 10) : cur.hour) : null;
 	for (let k, v in cur?.agg ?? {}) {
 		let f = split(k, '\t');
-		push(rows, [cur_bucket, f[0], f[1], f[2], v[0], v[1]]);
+		emit([cur_bucket, f[0], f[1], f[2], v[0], v[1]]);
 	}
-	// 不假设文件内按时间排序，取最早的时段作为趋势图起点
-	let first = cur_bucket;
-	for (let r in rows)
-		if (first == null || r[0] < first)
-			first = r[0];
-	return { since, first, step: daily ? 'day' : 'hour', rows };
+	return { since, first: first ?? cur_bucket, step: daily ? 'day' : 'hour' };
 }
 
 // 从 first 到现在的连续时段序列：没有流量（或采集停了）的时段也占位，图表时间轴才不会跳
@@ -155,7 +175,8 @@ function by_total(m) {
 // 汇总：dims 是 src/node/host 的组合；where 按字段精确匹配；limit 限制返回行数（按合计降序）
 // 除表格行外，同一遍扫描里顺带算出图表要的趋势、排行和流向；这些都不含 (内部) 行
 export function query(hours, dims, where, limit) {
-	hours = +(hours ?? 24) || 24;
+	hours = int(hours ?? 24) || 24;
+	hours = hours < 1 ? 1 : hours > KEEP_DAYS * 24 ? KEEP_DAYS * 24 : hours;
 	dims = filter(dims ?? ['src'], (d) => d in FIELDS);
 	if (!length(dims))
 		dims = ['src'];
@@ -172,11 +193,11 @@ export function query(hours, dims, where, limit) {
 	let w_src = where.src, w_node = where.node, w_host = where.host;
 	let k1 = col[dims[0]], k2 = col[dims[1]], k3 = col[dims[2]];
 
-	let r = load_rows(hours);
-	for (let f in r.rows) {
+	let show_inner = 'src' in dims || w_src == INNER;
+	let r = load_rows(hours, (f) => {
 		let src = f[1], node = f[2], host = f[3];
-		if ((w_src != null && src != w_src) || (w_node != null && node != w_node) || (w_host != null && host != w_host))
-			continue;
+		if ((!show_inner && src == INNER) || (w_src != null && src != w_src) || (w_node != null && node != w_node) || (w_host != null && host != w_host))
+			return;
 
 		let up = +f[4], down = +f[5], bytes = up + down;
 		let key = k3 ? `${f[k1]}\t${f[k2]}\t${f[k3]}` : k2 ? `${f[k1]}\t${f[k2]}` : f[k1];
@@ -184,7 +205,7 @@ export function query(hours, dims, where, limit) {
 		if (t) { t[0] += up; t[1] += down; } else total[key] = [up, down];
 
 		if (src == INNER)
-			continue;
+			return;
 
 		sum[0] += up; sum[1] += down;
 		let hour = f[0];
@@ -205,7 +226,7 @@ export function query(hours, dims, where, limit) {
 
 		let l = `${src}\t${node}`;
 		links[l] = (links[l] ?? 0) + bytes;
-	}
+	});
 
 	let keys_sorted = by_total(total);
 	let rows = map(slice(keys_sorted, 0, limit ?? length(keys_sorted)), (k) => {
@@ -237,6 +258,11 @@ export function query(hours, dims, where, limit) {
 		};
 	}
 
+	let proxy = 0;
+	for (let name, traffic in by_node)
+		if (!(name in ['DIRECT', 'REJECT', 'REJECT-DROP']))
+			proxy += traffic[0] + traffic[1];
+
 	let top = {};
 	for (let d in FIELDS)
 		top[d] = map(slice(by_total(by[d]), 0, TOP_LIST), (k) => [k, by[d][k][0], by[d][k][1]]);
@@ -245,7 +271,7 @@ export function query(hours, dims, where, limit) {
 		since: r.since, step: r.step, hours, dims, rows,
 		count: length(keys_sorted),
 		up: sum[0], down: sum[1],
-		devices: length(by.src),
+		devices: length(by.src), proxy,
 		hourly: map(hours_list, (h) => [h, hourly[h]?.[0] ?? 0, hourly[h]?.[1] ?? 0]),
 		series, top,
 		links: map(slice(sort(keys(links), (a, b) => links[b] - links[a]), 0, TOP_LINKS), (k) => [...split(k, '\t'), links[k]])

@@ -4,8 +4,7 @@
 
 import * as fs from 'fs';
 import { connect } from 'ubus';
-import { cursor } from 'uci';
-import { DATA_DIR, CUR_FILE, KEEP_DAYS, INNER, hour_of, host_names, query } from 'mihomo_traffic';
+import { DATA_DIR, CUR_FILE, LIVE_FILE, KEEP_DAYS, INNER, hour_of, host_names, query } from 'mihomo_traffic';
 
 // 查询结果缓存：数据只在快照（每分钟）或归档（整点）时变化，期间同样的查询直接复用。
 // 戳记带上当前小时，查询窗口随整点滑动时自然失效
@@ -41,14 +40,13 @@ const methods = {
 		}
 	},
 
-	// 实时面板由浏览器直连 mihomo 的 WebSocket，这里只交出端口和密钥；ACL 限定为已登录的 LuCI 管理员
-	controller: {
+	// 续期后采集器才生成实时摘要，多客户端共享同一份采样。
+	live: {
 		call: function() {
-			let ctx = cursor();
-			return {
-				port: +(ctx.get('openclash', 'config', 'cn_port') ?? 9090),
-				secret: ctx.get('openclash', 'config', 'dashboard_password') ?? ''
-			};
+			fs.writefile(LIVE_FILE + '.watch', '1');
+			if (time() - (fs.stat(LIVE_FILE)?.mtime ?? 0) > 3)
+				return { waiting: true };
+			return json(fs.readfile(LIVE_FILE));
 		}
 	},
 

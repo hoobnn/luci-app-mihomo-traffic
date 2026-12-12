@@ -37,9 +37,9 @@ On routers with full-cone NAT (`kmod-nft-fullcone`), nlbwmon never receives conn
 - By device / outbound node / destination: upload and download per device, how much traffic each proxy node (including DIRECT) carried, and the busiest domains. Dimensions can be combined freely, and clicking any of them drills down with a filter.
 - History: hourly (within 72 hours) or daily (up to 30 days), grouped by direction, device or outbound node.
 - Charts: node share, device → node flow (Sankey diagram) and top destinations, built on a locally bundled Apache ECharts with no external CDN.
-- Real-time panel: the browser connects straight to mihomo's WebSocket and refreshes the total speed chart every second, along with per-device speeds and the most active connections.
+- The real-time panel uses LuCI over HTTP or HTTPS to show total rates, memory, per-device rates and the 20 most active connections.
 - Theme support: follows the light and dark modes of Argon, Bootstrap and other themes, including their accent color.
-- Lightweight: the collector is written in ucode, with no Python, Node or database. Measured at about 1.3% of one core and about 3 MB of resident memory.
+- Lightweight: the collector is written in ucode, with no Python, Node or database.
 - Command line: `mihomo-traffic stats` prints a report right in SSH.
 
 ## How it compares
@@ -84,7 +84,7 @@ Download the new package and install it with the same command to upgrade in plac
 ### Web UI
 
 - History: pick a time range, a trend grouping and table dimensions. Clicking a device, node or destination in a chart or table adds a filter; click the filter tag to remove it.
-- Real-time: connects to mihomo's WebSocket only while this tab is open, and disconnects when you leave. The browser must be able to reach the router's mihomo controller port directly (9090 by default in OpenClash). When LuCI is opened over HTTPS, the browser blocks `ws://` connections and the real-time panel is unavailable.
+- The visible real-time tab polls LuCI once a second. The browser needs no direct access to mihomo and receives no controller secret. Overall rates use changes in kernel byte counters. Per-device rates use connection snapshots and may differ from the total.
 
 ### Command line
 
@@ -105,11 +105,12 @@ mihomo /connections ──polled every second──▶ mihomo-traffic (ucode pro
                                               └─ archive every hour ────▶ /etc/mihomo-traffic/YYYY-MM-DD.tsv
                                                                             │
 LuCI page ◀── rpcd (ucode plugin luci.mihomo-traffic) ──────────────────────┘  query, cache, daily rollups
-     └──── real-time panel talks to mihomo's WebSocket directly (/traffic, /connections, /memory)
+     └──── real-time panel reads on-demand summaries from tmpfs through rpcd
 ```
 
 - Storage: one row per device + node + destination per hour; destinations under 16 KB in an hour are merged into `(小流量)` (small traffic). Data is kept for 30 days and preserved across sysupgrade.
-- Queries: within 72 hours, hourly raw data is read; longer ranges read daily rollups (destinations under 1 MB a day are merged into `(小流量)`). A 30-day query takes about 0.5 seconds, and unchanged data is served from cache.
+- Ranges include the current hour or day. One hour covers the current clock hour. Seven days covers today and the preceding six calendar days.
+- Queries: within 72 hours, hourly raw data is read; longer ranges read daily rollups (destinations under 1 MB a day are merged into `(小流量)`). Unchanged data is served from cache.
 - Accuracy: mihomo's API exposes connection snapshots, not events, so connections that live less than a second, and the last second or so of traffic before a connection closes, are missed. DIRECT traffic is only counted when it passes through mihomo (e.g. in TUN or transparent proxy mode).
 
 ## FAQ
@@ -157,7 +158,7 @@ Demo environment (for screenshots; do not run it on a real router, it overwrites
 
 ```sh
 ucode -L /usr/share/ucode tests/demo-data.uc               # generate 8 days of fake data on a test router or container
-uv run --with websockets tests/fake-mihomo.py 19090       # fake mihomo WebSocket that feeds the real-time panel
+python3 tests/fake-mihomo.py 19090   # match OpenClash cn_port on the test router
 ```
 
 ## Disclaimer

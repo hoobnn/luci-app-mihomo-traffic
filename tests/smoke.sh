@@ -46,6 +46,9 @@ for (let h = 0; h < 24; h++) {
 	push(rows, [sprintf("%s %02d", old, h), "192.168.1.10", "proxy-a", "small-" + h + ".example", 10, 20]);
 }
 
+// 已合并的小时小流量累计超过 1 MB，不能覆盖之前归入同一行的其他目标
+push(rows, [old + " 23", "192.168.1.10", "proxy-a", "(小流量)", 600000, 700000]);
+
 let files = {};
 for (let r in rows) {
 	let day = substr(r[0], 0, 10);
@@ -63,7 +66,16 @@ let cur = hour_of(now);
 fs.writefile(CUR_FILE, sprintf("%J", { hour: cur, agg: { "192.168.1.10\tDIRECT\tnow.example": [111, 222] } }));
 recent[0] += 111; recent[1] += 222; all[0] += 111; all[1] += 222;
 
+let one = query(1, ["src"]);
+check("current hour only", one.up, 111);
+check("one bucket", length(one.hourly), 1);
+check("seven calendar days", query(168, ["src"]).since, substr(hour_of(now - 6 * 86400), 0, 10));
+let node_up = 0;
+for (let row in query(24, ["node"]).rows) node_up += row.up;
+check("node rows exclude inner", node_up, recent[0]);
+
 let r = query(24, ["src"], null, 200);
+check("proxy without inner or direct", r.proxy, 5 * (12000000 + 300));
 check("hourly step", r.step, "hour");
 check("hourly up", r.up, recent[0]);
 check("hourly down", r.down, recent[1]);
@@ -76,6 +88,7 @@ check("inner row kept in table", length(filter(r.rows, (x) => x.src == INNER)), 
 let f = query(24, ["host"], { src: "192.168.1.20" }, 200);
 check("filtered up", f.up, 5 * (3000000 + 100));
 
+fs.writefile(`${DATA_DIR}/${old}.day`, "a\tb\tc\t1\t1\n");
 let d = query(720, ["src", "host"], null, 200);
 check("daily step", d.step, "day");
 check("daily up", d.up, all[0]);
@@ -85,5 +98,9 @@ check("small hosts folded", length(filter(d.rows, (x) => match(x.host, /^small-/
 
 let d2 = query(720, ["src"], null, 200);
 check("daily up from rollup", d2.up, all[0]);
+fs.writefile(CUR_FILE, sprintf("%J", { hour: old + " 00", agg: { "a\tb\tc": [1, 1] } }));
+check("stale snapshot excluded", query(1, ["src"]).up, 0);
+fs.writefile(CUR_FILE, "{");
+check("truncated snapshot", query(24, ["src"]).up, recent[0] - 111);
 '
 echo "all passed"

@@ -1,17 +1,11 @@
-"""演示用的假 mihomo 控制接口：/traffic、/memory、/connections 三个 WebSocket，数据是虚构的。
+"""在测试路由器上模拟 GET /connections，仅监听 127.0.0.1。"""
 
-只用于截图和本地演示，不做鉴权：
-    uv run --with websockets tests/fake-mihomo.py [端口，默认 19090]
-"""
-
-import asyncio
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import math
 import random
 import sys
 import time
-
-import websockets
 
 # (来源 IP, 目标, 端口, 出口节点, 规则, 上传速率, 下载速率)，速率单位字节/秒
 FLOWS = [
@@ -40,21 +34,17 @@ def jitter(rate, t, i):
 
 def tick(dt):
     t = time.time() - START
-    up = down = 0
     for i, f in enumerate(FLOWS):
         u, d = jitter(f[5], t, i) * dt, jitter(f[6], t, i * 2) * dt
         totals[i][0] += int(u)
         totals[i][1] += int(d)
-        up += u
-        down += d
-    return up / dt, down / dt
 
 
 def connections():
     return {
         "downloadTotal": sum(x[1] for x in totals),
         "uploadTotal": sum(x[0] for x in totals),
-        "memory": 0,
+        "memory": int(62e6 + random.uniform(-3e6, 3e6)),
         "connections": [
             {
                 "id": f"demo-{i}",
@@ -70,30 +60,24 @@ def connections():
     }
 
 
-async def handler(ws):
-    path = ws.request.path.split("?")[0]
-    try:
-        while True:
-            if path == "/traffic":
-                up, down = tick(1.0)
-                await ws.send(json.dumps({"up": int(up), "down": int(down)}))
-                await asyncio.sleep(1)
-            elif path == "/memory":
-                await ws.send(json.dumps({"inuse": int(62e6 + random.uniform(-3e6, 3e6)), "oslimit": 0}))
-                await asyncio.sleep(1)
-            elif path == "/connections":
-                await ws.send(json.dumps(connections()))
-                await asyncio.sleep(2)
-            else:
-                return
-    except websockets.ConnectionClosed:
-        pass
-
-
-async def main(port):
-    async with websockets.serve(handler, "127.0.0.1", port):
-        await asyncio.Future()
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/connections":
+            self.send_error(404)
+            return
+        now = time.monotonic()
+        tick(now - self.server.last)
+        self.server.last = now
+        body = json.dumps(connections()).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 if __name__ == "__main__":
-    asyncio.run(main(int(sys.argv[1]) if len(sys.argv) > 1 else 19090))
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 19090
+    with HTTPServer(("127.0.0.1", port), Handler) as server:
+        server.last = time.monotonic()
+        server.serve_forever()

@@ -9,7 +9,7 @@
 
 import * as fs from 'fs';
 import { cursor } from 'uci';
-import { DATA_DIR, CUR_FILE, KEEP_DAYS, INNER, SMALL, hour_of, host_names, query } from 'mihomo_traffic';
+import { DATA_DIR, CUR_FILE, LIVE_FILE, save_snapshot, KEEP_DAYS, INNER, SMALL, hour_of, host_names, query } from 'mihomo_traffic';
 
 const POLL_MS = 1000;
 // 归档时，一小时内不足这个字节数的目标并入同设备同节点的 SMALL 行：
@@ -35,16 +35,16 @@ function append_hour(hour, agg) {
 }
 
 function prune() {
-	let cutoff = time() - KEEP_DAYS * 86400;
+	let cutoff = substr(hour_of(time() - (KEEP_DAYS - 1) * 86400), 0, 10);
 	for (let name in fs.lsdir(DATA_DIR) ?? []) {
-		let m = match(name, /^(\d{4})-(\d{2})-(\d{2})\.(tsv|day)$/);
-		if (m && timelocal({ year: +m[1], mon: +m[2], mday: +m[3], hour: 0, min: 0, sec: 0 }) < cutoff)
+		let m = match(name, /^(\d{4}-\d{2}-\d{2})\.(tsv|day)$/);
+		if (m && m[1] < cutoff)
 			fs.unlink(`${DATA_DIR}/${name}`);
 	}
 }
 
 function fetch_connections(hdr, port) {
-	let p = fs.popen(`curl -s -m 5 -H @${hdr} http://127.0.0.1:${port}/connections`, 'r');
+	let p = fs.popen(`curl -fs -m 5 -H @'${hdr}' http://127.0.0.1:${port}/connections`, 'r');
 	if (!p)
 		return null;
 	let body = p.read('all');
@@ -55,26 +55,29 @@ function fetch_connections(hdr, port) {
 function run() {
 	let ctx = cursor();
 	let secret = ctx.get('openclash', 'config', 'dashboard_password') ?? '';
-	let port = ctx.get('openclash', 'config', 'cn_port') ?? '9090';
+	let port = int(ctx.get('openclash', 'config', 'cn_port') ?? '9090');
 
 	let hour = hour_of(time());
 	let agg = {};
-	let cur = json(fs.readfile(CUR_FILE) ?? 'null');
+	let cur;
+	try { cur = json(fs.readfile(CUR_FILE) ?? 'null'); } catch (e) { warn('Ignoring invalid traffic snapshot\n'); }
 	if (cur?.hour == hour)
 		agg = cur.agg;
 	else if (cur?.hour) {
 		append_hour(cur.hour, cur.agg);
 		// 归档后立刻覆盖快照，否则 stats 会把这一小时从磁盘和快照各算一次
-		fs.writefile(CUR_FILE, sprintf('%J', { hour, agg }));
+		save_snapshot(CUR_FILE, { hour, agg });
 	}
 
 	// 令牌写进只有 root 可读的头文件，避免出现在 ps 的命令行里
-	let hdr = '/var/run/mihomo-traffic.hdr';
-	fs.writefile(hdr, `Authorization: Bearer ${secret}\n`);
+	let hdr = getenv('MIHOMO_TRAFFIC_HDR') ?? '/var/run/mihomo-traffic.hdr';
+	let header = fs.open(hdr, 'w', 0600);
+	header.write(`Authorization: Bearer ${secret}\n`);
+	header.close();
 	fs.chmod(hdr, 0600);
 
 	// 第一次轮询只记基线：已有连接的累计字节在重启前已经算过，直接计入会重复
-	let last = null;
+	let last = null, prev_time, prev_up, prev_down;
 	let last_save = time();
 	prune();
 
@@ -82,7 +85,7 @@ function run() {
 		sleep(POLL_MS);
 		let snap;
 		try { snap = fetch_connections(hdr, port); } catch (e) { snap = null; }
-		if (!snap)
+		if (snap?.uploadTotal == null || snap.downloadTotal == null || (snap.connections != null && type(snap.connections) != 'array'))
 			continue;
 		let now = time();
 
@@ -93,32 +96,62 @@ function run() {
 				prune();
 			hour = h;
 			agg = {};
-			fs.writefile(CUR_FILE, sprintf('%J', { hour, agg }));
+			save_snapshot(CUR_FILE, { hour, agg });
 		}
 
-		let seen = {};
-		for (let c in snap?.connections ?? []) {
-			let m = c.metadata;
-			let key = join('\t', [
-				// Inner 是 mihomo 自己发起的连接：链式代理里到落地的承载连接、DoH 等。
-				// 承载连接与设备连接是同一份流量，汇总合计时剔除，避免重复计算
-				m.type == 'Inner' ? INNER : (m.sourceIP || m.inboundName || '-'),
-				c.chains?.[0] ?? '-',
-				m.host || m.sniffHost || m.destinationIP || '-'
-			]);
-			let p = last ? (last[c.id] ?? [0, 0]) : [c.upload, c.download];
-			let du = c.upload - p[0], dd = c.download - p[1];
-			if (du > 0 || dd > 0) {
-				let a = agg[key] ??= [0, 0];
-				a[0] += du > 0 ? du : 0;
-				a[1] += dd > 0 ? dd : 0;
-			}
+		// 实时页打开时复用本次采样。只保留排行，避免向浏览器传整张连接表。
+		let ts = clock(true);
+		let at = ts[0] + ts[1] / 1e9;
+		let dt = at - (prev_time ?? at);
+		let live = last && dt > 0 && dt < 5 && now - (fs.stat(LIVE_FILE + '.watch')?.mtime ?? 0) < 5;
+		let devices = {}, active = [], seen = {};
+		for (let c in snap.connections ?? []) {
+			let p = last?.[c.id];
 			seen[c.id] = [c.upload, c.download];
+			if (!last)
+				continue;
+			let du = c.upload - (p?.[0] ?? 0), dd = c.download - (p?.[1] ?? 0);
+			if (du < 0) du = 0;
+			if (dd < 0) dd = 0;
+			if (!live && !du && !dd)
+				continue;
+			let m = c.metadata, inner = m.type == 'Inner';
+			let src = inner ? INNER : (m.sourceIP || m.inboundName || '-');
+			if (live && !inner) {
+				let dev = devices[src] ??= { up: 0, down: 0, n: 0 };
+				dev.up += du / dt;
+				dev.down += dd / dt;
+				dev.n++;
+			}
+			if (!du && !dd)
+				continue;
+			let node = c.chains?.[0] ?? '-';
+			let host = m.host || m.sniffHost || m.destinationIP || '-';
+			let key = join('\t', map([src, node, host], (v) => replace(v, /[\t\r\n]/g, ' ')));
+			let a = agg[key] ??= [0, 0];
+			a[0] += du;
+			a[1] += dd;
+			if (live)
+				push(active, { src, inner, host, port: m.destinationPort, node,
+					rule: c.rulePayload ? `${c.rule}(${c.rulePayload})` : c.rule,
+					up: du / dt, down: dd / dt, total: c.upload + c.download });
+		}
+		if (live) {
+			sort(active, (a, b) => (b.up + b.down) - (a.up + a.down));
+			save_snapshot(LIVE_FILE, {
+				at: int(at * 1000), count: length(snap.connections ?? []), memory: snap.memory,
+				up: snap.uploadTotal >= prev_up ? (snap.uploadTotal - prev_up) / dt : 0,
+				down: snap.downloadTotal >= prev_down ? (snap.downloadTotal - prev_down) / dt : 0,
+				devices, active: slice(active, 0, 20)
+			});
 		}
 		last = seen;
+		prev_time = at;
+		prev_up = snap.uploadTotal;
+		prev_down = snap.downloadTotal;
 
 		if (now - last_save >= 60) {
-			fs.writefile(CUR_FILE, sprintf('%J', { hour, agg }));
+			save_snapshot(CUR_FILE, { hour, agg });
 			last_save = now;
 		}
 	}
@@ -133,7 +166,9 @@ function fmt(n) {
 function stats(hours, dims) {
 	let r = query(hours, split(dims ?? 'src', ','), null, 40);
 	let names = host_names();
-	printf('最近 %d 小时（自 %s 时起，含当前小时）  设备合计 上传 %s  下载 %s（不含 %s 行）\n', r.hours, r.since, fmt(r.up), fmt(r.down), INNER);
+	let range = r.step == 'day' ? sprintf('自 %s 起，含今天', r.since)
+		: sprintf('最近 %d 小时（自 %s 时起，含当前小时）', r.hours, r.since);
+	printf('%s  设备合计 上传 %s  下载 %s（不含 %s 行）\n', range, fmt(r.up), fmt(r.down), INNER);
 	printf('%9s %9s %9s  %s\n', '合计', '上传', '下载', join(' / ', r.dims));
 	for (let row in r.rows) {
 		let key = join('  ', map(r.dims, (d) => (d == 'src' && names[row.src]) ? `${row.src}(${names[row.src]})` : row[d]));

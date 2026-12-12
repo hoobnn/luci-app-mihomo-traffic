@@ -37,9 +37,9 @@ luci-app-mihomo-traffic 是免费开源（Apache-2.0）的 OpenWrt / ImmortalWrt
 - 按设备 / 出口节点 / 目标统计：每台设备的上传下载、每个代理节点（含 DIRECT）承担了多少流量、流量最大的域名，可任意组合维度，点击即可下钻过滤。
 - 历史趋势：按小时（72 小时内）或按天（最长 30 天）查看，可按上传下载、设备或出口节点分组。
 - 可视化：出口节点占比、设备 → 出口节点流向（桑基图）、目标排行，基于本地打包的 Apache ECharts，不依赖外网 CDN。
-- 实时面板：浏览器直连 mihomo WebSocket，每秒刷新总速率曲线，以及各设备实时速率和最活跃的连接。
+- 实时面板通过 LuCI 每秒读取采集器摘要，显示总速率、内存、设备速率和最活跃的 20 条连接，支持 HTTPS。
 - 适配主题：Argon、Bootstrap 等主题的浅色和深色模式自动适配，强调色跟随主题。
-- 轻量：采集进程用 ucode 编写，不装 Python、Node 或数据库；实测占单核约 1.3%，常驻内存约 3 MB。
+- 轻量：采集进程用 ucode 编写，不装 Python、Node 或数据库。
 - 命令行：`mihomo-traffic stats` 在 SSH 里直接出报表。
 
 ## 与其他方案的区别
@@ -84,7 +84,7 @@ opkg install /tmp/luci-app-mihomo-traffic_*.ipk
 ### 网页
 
 - 历史统计：选择时间范围、趋势分组和表格维度；点击图表或表格里的设备、节点、目标会加上过滤条件，点击过滤标签可以移除。
-- 实时：切到这个页签时才连接 mihomo WebSocket，离开即断开。需要浏览器能直接访问路由器的 mihomo 控制端口（OpenClash 默认 9090）；通过 HTTPS 访问 LuCI 时浏览器不允许连接 `ws://`，实时面板不可用。
+- 实时页签可见时才轮询。浏览器无需访问 mihomo 控制端口，也不会收到控制密钥。总速率由内核累计字节差值计算，设备和连接速率由相邻连接快照估算，两者可能有差异。
 
 ### 命令行
 
@@ -105,11 +105,12 @@ mihomo /connections ──每秒轮询──▶ mihomo-traffic（procd 托管的
                                    └─ 每小时归档 ─▶ /etc/mihomo-traffic/YYYY-MM-DD.tsv
                                                      │
 LuCI 页面 ◀── rpcd（ucode 插件 luci.mihomo-traffic）──┘  查询、缓存、生成日汇总
-     └──── 实时面板直连 mihomo WebSocket（/traffic、/connections、/memory）
+     └──── 实时面板通过 rpcd 读取采集器按需生成的内存文件
 ```
 
 - 存储：每小时一行一个「设备 + 节点 + 目标」组合，一小时内不足 16 KB 的目标合并为 `(小流量)`；保留 30 天，系统升级（sysupgrade）时自动保留。
-- 查询：72 小时内按小时读原始数据；更长范围按天读日汇总（单日不足 1 MB 的目标合并为 `(小流量)`），30 天查询约 0.5 秒；数据不变时直接返回缓存。
+- 时间范围包含当前小时或当天。例如，1 小时只统计本小时，7 天包含今天和前 6 个自然日。
+- 查询：72 小时内按小时读原始数据；更长范围按天读日汇总（单日不足 1 MB 的目标合并为 `(小流量)`）；数据不变时直接返回缓存。
 - 精度：mihomo 接口提供的是连接快照而不是事件，存活不足 1 秒的连接、以及连接关闭前最后不到 1 秒的流量会漏计；直连（DIRECT）流量只有经过 mihomo 时才会被统计（如 TUN / 透明代理模式）。
 
 ## 常见问题
@@ -157,7 +158,7 @@ scripts/build-echarts.sh             # 重新按需打包 ECharts（需要 Node.
 
 ```sh
 ucode -L /usr/share/ucode tests/demo-data.uc               # 在测试路由器或容器里生成 8 天的虚构数据
-uv run --with websockets tests/fake-mihomo.py 19090       # 假的 mihomo WebSocket，给实时面板喂数据
+python3 tests/fake-mihomo.py 19090   # 测试路由器上的 OpenClash cn_port 需对应 19090
 ```
 
 ## 免责声明

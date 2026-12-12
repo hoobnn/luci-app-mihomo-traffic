@@ -16,9 +16,9 @@ const callStatus = rpc.declare({
 	method: 'status'
 });
 
-const callController = rpc.declare({
+const callLive = rpc.declare({
 	object: 'luci.mihomo-traffic',
-	method: 'controller'
+	method: 'live'
 });
 
 const HOURS = [ [1, '1 小时'], [6, '6 小时'], [24, '24 小时'], [72, '3 天'], [168, '7 天'], [720, '30 天'] ];
@@ -30,16 +30,14 @@ const TRENDS = [ [ 'dir', '上传 / 下载' ], [ 'src', '按设备' ], [ 'node',
 const LABEL = { src: '设备', node: '出口节点', host: '目标' };
 // 点击某一维度的值后，按它过滤并换到下一层维度
 const DRILL = { src: 'host', node: 'host', host: 'src' };
-// 不算「代理」的出口
-const NOT_PROXY = { DIRECT: true, REJECT: true, 'REJECT-DROP': true };
-
-const PALETTE = [ '#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272', '#fc8452', '#9a60b4', '#ea7ccc', '#8c9bb5' ];
+const PALETTE = [ '#3978e8', '#10aa92', '#9472e9', '#ef9942', '#df6387', '#32a8cf', '#7fac45', '#ab74ad', '#d67953', '#647aa5' ];
+const escapeHTML = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const COLOR_UP = '#f59e0b', COLOR_DOWN = '#3b82f6';
 const LIVE_SECONDS = 120;
 const OTHER_SRC = '其他设备';
 
 const CSS = `
-.mt-root { min-width:0; max-width:100% }
+.mt-root { min-width:0; max-width:100%; container-type:inline-size; font-variant-numeric:tabular-nums }
 .mt-root .cbi-section { padding:1em 1.2em }
 .mt-tabbar { display:flex; flex-wrap:wrap; align-items:flex-end; justify-content:space-between; gap:.4em 1em;
 	border-bottom:1px solid var(--mt-border); margin:-.2em 0 1em }
@@ -69,13 +67,13 @@ const CSS = `
 .mt-chip:hover { border-color:${COLOR_DOWN} }
 .mt-muted { opacity:.65 }
 .mt-cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:.8em; margin-bottom:1em }
-.mt-card { padding:.8em 1em; border-radius:8px; border:1px solid var(--mt-border); background:var(--mt-soft) }
+.mt-card { min-width:0; padding:.8em 1em; border-radius:8px; border:1px solid var(--mt-border); background:var(--mt-soft) }
 .mt-card .mt-k { font-size:85%; opacity:.7 }
 .mt-card .mt-v { font-size:150%; font-weight:600; margin-top:.2em; white-space:nowrap }
 .mt-card .mt-s { font-size:80%; opacity:.6; margin-top:.2em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .mt-panel { padding:.6em .8em; border-radius:8px; border:1px solid var(--mt-border); margin-bottom:1em; min-width:0 }
 .mt-panel h4 { margin:.2em 0 .4em; font-size:100%; font-weight:600; color:inherit }
-.mt-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(380px, 1fr)); gap:0 1em }
+.mt-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 410px), 1fr)); gap:0 1em }
 /* ECharts 的 canvas 是固定像素宽，contain 让它不参与外层宽度计算，否则窗口变窄时整页被撑住缩不回来 */
 .mt-chart { width:100%; height:280px; contain:inline-size; overflow:hidden }
 .mt-chart.mt-tall { height:320px }
@@ -88,6 +86,30 @@ const CSS = `
 .mt-bar > div { flex:1; height:6px; border-radius:3px; background:var(--mt-soft-2); overflow:hidden }
 .mt-bar > div > div { height:100% }
 .mt-loading { opacity:.5; transition:opacity .2s }
+.mt-donut { display:grid; grid-template-columns:44% minmax(0,1fr); align-items:center; gap:.5em }
+.mt-ring { position:relative; min-width:0 }
+.mt-ring-center { position:absolute; inset:0; display:grid; place-content:center; text-align:center; pointer-events:none }
+.mt-ring-center strong { font-size:1.1em }
+.mt-list { max-height:275px; overflow:auto; padding-right:.3em }
+.mt-list button { display:grid; grid-template-columns:9px minmax(0,1fr) 4em; align-items:center; gap:.6em; width:100%; color:inherit; font:inherit; font-size:90%; background:none; border:0; padding:.45em; text-align:left; cursor:pointer; border-radius:6px }
+.mt-list button:hover,.mt-list button:focus-visible { background:var(--mt-soft-2) }
+.mt-list button:disabled { cursor:default }
+.mt-list span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.mt-list b { text-align:right; font-weight:500 }
+.mt-list i { width:9px; height:9px; border-radius:3px }
+.mt-chart[data-empty]::after { content:'暂无流量'; position:absolute; inset:0; display:grid; place-content:center; opacity:.6 }
+@container (max-width: 520px) {
+	.mt-cards { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5em }
+	.mt-card { padding:.6em }
+	.mt-card .mt-v { font-size:120% }
+	.mt-donut { grid-template-columns:minmax(0,1fr) }
+	.mt-ring .mt-chart { height:190px }
+	.mt-toolbar label { max-width:100%; flex-wrap:wrap }
+	.mt-seg { display:grid; grid-template-columns:repeat(3,1fr); width:100% }
+	.mt-tabbar { flex-wrap:wrap }
+	.mt-tabbar .mt-status { white-space:normal }
+}
+@media (prefers-reduced-motion: reduce) { .mt-dot.mt-live { animation:none } }
 @media (max-width: 600px) { .mt-grid { grid-template-columns:1fr } .mt-chart { height:240px } }
 `;
 
@@ -195,12 +217,14 @@ return view.extend({
 			color: PALETTE,
 			backgroundColor: 'transparent',
 			textStyle: { color: t.text, fontFamily: t.font },
-			animationDuration: 400,
+			animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+			animationDuration: 320,
 			tooltip: {
 				backgroundColor: t.tooltipBg,
 				borderColor: t.line,
 				textStyle: { color: t.text },
-				confine: true
+				confine: true, padding: 10,
+				extraCssText: 'max-width:min(340px,75vw);white-space:normal;overflow-wrap:anywhere;border-radius:9px;line-height:1.65'
 			}
 		};
 	},
@@ -210,7 +234,7 @@ return view.extend({
 		return {
 			axisLine: { lineStyle: { color: t.line } },
 			axisTick: { show: false },
-			axisLabel: { color: t.muted },
+			axisLabel: { color: t.muted, hideOverlap: true },
 			splitLine: { lineStyle: { color: t.line } }
 		};
 	},
@@ -226,7 +250,13 @@ return view.extend({
 		if (!c) {
 			c = this.charts[id] = window.echarts.init(node, null, { renderer: 'canvas' });
 			// 切到另一个页签时容器宽度为 0，这时不重排，切回来再按实际尺寸重排
-			new ResizeObserver(() => node.offsetWidth && c.resize()).observe(node);
+			new ResizeObserver(() => {
+				if (!node.offsetWidth || c.isDisposed())
+					return;
+				c.resize();
+				if (id == 'flow') this.drawFlow(this.stats);
+				if (id == 'hosts') this.drawHosts(this.stats);
+			}).observe(node);
 		}
 		return c;
 	},
@@ -234,7 +264,14 @@ return view.extend({
 	// 后台刷新只换数据，序列结构（类型、名称、堆叠）变了才整体重画，省掉每次重建图形和过渡动画
 	paint(c, option) {
 		// 合并模式删不掉组件，dataZoom 有无变化也要整体重画；合并也套不全新配色，明暗切换时同样整体重画
-		const sig = JSON.stringify([ (option.series || []).map((s) => [ s.type, s.name, s.stack ]), (option.dataZoom || []).length, this.theme.dark ]);
+		const empty = !option.series.some((s) => s.data?.length);
+		c.getDom().toggleAttribute('data-empty', empty);
+		if (empty) {
+			c.clear();
+			c.mtSig = null;
+			return;
+		}
+		const sig = JSON.stringify([ option.xAxis?.data?.length && option.dataZoom?.length ? this.state.hours : null, (option.series || []).map((s) => [ s.type, s.name, s.stack ]), (option.dataZoom || []).length, this.theme.dark ]);
 		const full = c.mtSig !== sig;
 		c.mtSig = sig;
 		if (!full)
@@ -330,8 +367,7 @@ return view.extend({
 
 	renderCards(st) {
 		const total = st.up + st.down;
-		// 排行只带前 10 个节点；节点通常没这么多，够用
-		const proxy = st.top.node.reduce((a, [ n, u, d ]) => a + (NOT_PROXY[n] ? 0 : u + d), 0);
+		const proxy = st.proxy;
 		const peak = st.hourly.reduce((p, h) => (h[1] + h[2] > p[1] + p[2] ? h : p), [ '', 0, 0 ]);
 		const topSrc = st.top.src?.[0];
 		const card = (k, v, sub) => E('div', { class: 'mt-card' }, [
@@ -360,8 +396,8 @@ return view.extend({
 
 		const mk = (name, data, color) => ({
 			name, data, type: bar ? 'bar' : 'line', stack: 'total',
-			smooth: true, showSymbol: false, barMaxWidth: 28,
-			lineStyle: { width: 1.5 },
+			smooth: .18, smoothMonotone: 'x', showSymbol: false, barMaxWidth: 36,
+			lineStyle: { width: 2 },
 			areaStyle: bar ? undefined : { opacity: t.dark ? .35 : .25 },
 			emphasis: { focus: 'series' },
 			itemStyle: color ? { color } : undefined
@@ -376,7 +412,7 @@ return view.extend({
 		}
 
 		this.paint(c, Object.assign(this.baseOption(), {
-			grid: { left: 8, right: 16, top: 36, bottom: x.length > 72 ? 48 : 8, containLabel: true },
+			grid: { left: 8, right: 16, top: 36, bottom: x.length > 24 ? 48 : 8, containLabel: true },
 			legend: { type: 'scroll', top: 0, textStyle: { color: t.text }, pageTextStyle: { color: t.muted } },
 			tooltip: Object.assign(this.baseOption().tooltip, {
 				trigger: 'axis',
@@ -385,7 +421,7 @@ return view.extend({
 					const sum = ps.reduce((a, p) => a + (+p.value || 0), 0);
 					return [ '<b>%s</b>　合计 %s'.format(ps[0].axisValue, fmt(sum)) ]
 						.concat(ps.filter((p) => +p.value > 0).sort((a, b) => b.value - a.value)
-							.map((p) => '%s %s　<b>%s</b>'.format(p.marker, p.seriesName, fmt(p.value))))
+							.map((p) => '%s %s　<b>%s</b>'.format(p.marker, escapeHTML(p.seriesName), fmt(p.value))))
 						.join('<br>');
 				}
 			}),
@@ -393,7 +429,7 @@ return view.extend({
 			yAxis: Object.assign({ type: 'value', axisLabel: { color: t.muted, formatter: (v) => fmt(v) } }, {
 				axisLine: { show: false }, splitLine: { lineStyle: { color: t.line, type: 'dashed' } }
 			}),
-			dataZoom: x.length > 72 ? [ { type: 'inside' }, { type: 'slider', height: 18, bottom: 6, borderColor: t.line, textStyle: { color: t.muted } } ] : [],
+			dataZoom: x.length > 24 ? [ { type: 'slider', brushSelect: false, height: 19, bottom: 6, borderColor: t.line, textStyle: { color: t.muted } } ] : [],
 			series
 		}));
 	},
@@ -403,25 +439,37 @@ return view.extend({
 		if (!c)
 			return;
 		const t = this.theme;
-		const data = st.top.node.map(([ n, u, d ]) => ({ name: n, value: u + d, up: u, down: d }));
+		const total = st.up + st.down;
+		const data = st.top.node.map(([ name, u, d ], i) => ({
+			name, value: u + d, up: u, down: d, itemStyle: { color: PALETTE[i] }
+		}));
+		const rest = total - data.reduce((sum, item) => sum + item.value, 0);
+		if (rest > 0)
+			data.push({ name: '其他出口', value: rest, other: true, itemStyle: { color: '#9099a8' } });
+		dom.content(this.ringCenter, total ? [ E('strong', {}, fmt(total)), E('small', { class: 'mt-muted' }, '总流量') ] : []);
+		dom.content(this.nodeList, data.map((item, i) => E('button', {
+			type: 'button', disabled: item.other ? '' : null,
+			title: item.name + ' · ' + fmt(item.value),
+			mouseenter: () => c.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: i }),
+			mouseleave: () => c.dispatchAction({ type: 'downplay', seriesIndex: 0, dataIndex: i }),
+			click: () => !item.other && this.drill('node', item.name)
+		}, [
+			E('i', { style: 'background:' + item.itemStyle.color }),
+			E('span', {}, item.name),
+			E('b', {}, item.value / total < .001 ? '<0.1%' : '%.1f%%'.format(100 * item.value / total))
+		])));
 		c.off('click');
-		c.on('click', (p) => this.drill('node', p.name));
+		c.on('click', (p) => !p.data.other && this.drill('node', p.name));
 		this.paint(c, Object.assign(this.baseOption(), {
 			tooltip: Object.assign(this.baseOption().tooltip, {
 				trigger: 'item',
-				formatter: (p) => '%s <b>%s</b><br>合计 %s（%.1f%%）<br>上传 %s　下载 %s'.format(
-					p.marker, p.name, fmt(p.value), p.percent, fmt(p.data.up), fmt(p.data.down))
+				formatter: (p) => '%s <b>%s</b><br>合计 %s（%.1f%%）'.format(p.marker, escapeHTML(p.name), fmt(p.value), p.percent)
+					+ (p.data.other ? '' : '<br>上传 %s　下载 %s'.format(fmt(p.data.up), fmt(p.data.down)))
 			}),
-			legend: { show: false },
 			series: [ {
-				type: 'pie', radius: [ '48%', '72%' ], center: [ '50%', '52%' ],
-				itemStyle: { borderRadius: 6, borderColor: t.dark ? '#1f2128' : '#fff', borderWidth: 2 },
-				label: { color: t.text, formatter: (p) => '{n|%s}\n{v|%s · %.0f%%}'.format(p.name.length > 22 ? p.name.slice(0, 21) + '…' : p.name, fmt(p.value), p.percent),
-					rich: { n: { fontSize: 12 }, v: { fontSize: 11, color: t.muted, padding: [ 3, 0, 0, 0 ] } } },
-				labelLine: { lineStyle: { color: t.line } },
-				labelLayout: { hideOverlap: true },
-				emphasis: { scaleSize: 6 },
-				data
+				type: 'pie', radius: [ '66%', '92%' ], padAngle: 1,
+				itemStyle: { borderRadius: 4 }, label: { show: false },
+				emphasis: { scaleSize: 4 }, data
 			} ]
 		}));
 	},
@@ -449,9 +497,11 @@ return view.extend({
 		// 占比不到 3% 的节点只留色块不写标签，悬停仍有提示
 		const total = links.reduce((a, l) => a + l[2], 0) || 1;
 		const sum = (i, k) => links.reduce((a, l) => a + (l[i] == k ? l[2] : 0), 0);
-		const label = (text, v) => ({ show: v / total >= 0.03, formatter: text });
-		const data = srcs.map((s) => ({ name: 's:' + s, label: label(this.stats.names[s] || s, sum(0, s)), depth: 0 }))
-			.concat(nodes.map((n) => ({ name: 'n:' + n, label: label(n, sum(1, n)), depth: 1 })));
+		const side = Math.min(156, Math.floor(c.getWidth() * .28));
+		const label = (text, v) => ({ show: v / total >= 0.03, formatter: () => text });
+		const data = srcs.map((s) => ({ name: 's:' + s, label: label(this.stats.names[s] || s, sum(0, s)), depth: 0, itemStyle: { color: PALETTE[srcs.indexOf(s)] } }))
+			.concat(nodes.map((n) => ({ name: 'n:' + n, label: label(n, sum(1, n)), depth: 1,
+				itemStyle: { color: PALETTE[st.top.node.findIndex(([ name ]) => name == n)] || '#9099a8' } })));
 		c.off('click');
 		c.on('click', (p) => {
 			if (p.dataType == 'node' && p.name != 's:' + OTHER_SRC)
@@ -461,13 +511,14 @@ return view.extend({
 			tooltip: Object.assign(this.baseOption().tooltip, {
 				trigger: 'item',
 				formatter: (p) => p.dataType == 'edge'
-					? '%s → %s<br><b>%s</b>'.format(this.displayName('src', p.data.source.slice(2)), p.data.target.slice(2), fmt(p.value))
-					: '%s<br><b>%s</b>'.format(p.name.startsWith('s:') ? this.displayName('src', p.name.slice(2)) : p.name.slice(2), fmt(p.value))
+					? '%s → %s<br><b>%s</b>'.format(escapeHTML(this.displayName('src', p.data.source.slice(2))), escapeHTML(p.data.target.slice(2)), fmt(p.value))
+					: '%s<br><b>%s</b>'.format(escapeHTML(p.name.startsWith('s:') ? this.displayName('src', p.name.slice(2)) : p.name.slice(2)), fmt(p.value))
 			}),
 			series: [ {
-				type: 'sankey', left: 8, right: 180, top: 8, bottom: 8,
-				nodeWidth: 10, nodeGap: 6, layoutIterations: 32, draggable: false,
-				label: { color: t.text, fontSize: 11, width: 170, overflow: 'truncate' },
+				type: 'sankey', animation: false, left: side, right: side, top: 12, bottom: 12,
+				nodeWidth: 8, nodeGap: 10, layoutIterations: 32, draggable: false,
+				levels: [ { depth: 0, label: { position: 'left' } }, { depth: 1, label: { position: 'right' } } ],
+				label: { color: t.text, fontSize: 11, width: side - 7, overflow: 'truncate' },
 				lineStyle: { color: 'gradient', opacity: t.dark ? .35 : .3, curveness: .5 },
 				emphasis: { focus: 'adjacency', lineStyle: { opacity: .6 } },
 				data,
@@ -482,23 +533,27 @@ return view.extend({
 			return;
 		const t = this.theme;
 		const top = st.top.host.slice().reverse();
+		const width = Math.min(245, Math.floor(c.getWidth() * .36));
 		c.off('click');
 		c.on('click', (p) => this.drill('host', top[p.dataIndex][0]));
 		this.paint(c, Object.assign(this.baseOption(), {
-			grid: { left: 8, right: 24, top: 28, bottom: 4, containLabel: true },
-			legend: { top: 0, right: 0, textStyle: { color: t.text } },
+			grid: { left: width + 8, right: 68, top: 30, bottom: 8 },
+			legend: { top: 0, right: 0, selectedMode: false, textStyle: { color: t.text } },
 			tooltip: Object.assign(this.baseOption().tooltip, {
 				trigger: 'axis', axisPointer: { type: 'shadow' },
-				formatter: (ps) => '<b>%s</b><br>'.format(top[ps[0].dataIndex][0]) +
-					ps.map((p) => '%s %s　<b>%s</b>'.format(p.marker, p.seriesName, fmt(p.value))).join('<br>')
+				formatter: (ps) => '<b>%s</b><br>'.format(escapeHTML(top[ps[0].dataIndex][0])) +
+					ps.map((p) => '%s %s　<b>%s</b>'.format(p.marker, escapeHTML(p.seriesName), fmt(p.value))).join('<br>')
 			}),
-			xAxis: Object.assign({ type: 'value', axisLabel: { color: t.muted, formatter: (v) => fmt(v) } },
+			xAxis: Object.assign({ type: 'value', show: false },
 				{ splitLine: { lineStyle: { color: t.line, type: 'dashed' } } }),
 			yAxis: Object.assign({ type: 'category', data: top.map((h) => h[0].length > 30 ? '…' + h[0].slice(-29) : h[0]) },
-				this.axisStyle(), { splitLine: { show: false }, axisLabel: { color: t.text, fontSize: 11 } }),
+				this.axisStyle(), { splitLine: { show: false }, axisLabel: { color: t.text, fontSize: 11, width, overflow: 'truncate', interval: 0,
+					formatter: (v) => v.length > width / 6.5 ? '…' + v.slice(-Math.floor(width / 6.5) + 1) : v } }),
 			series: [
 				{ name: '上传', type: 'bar', stack: 't', data: top.map((h) => h[1]), itemStyle: { color: COLOR_UP }, barMaxWidth: 14 },
-				{ name: '下载', type: 'bar', stack: 't', data: top.map((h) => h[2]), itemStyle: { color: COLOR_DOWN, borderRadius: [ 0, 3, 3, 0 ] }, barMaxWidth: 14 }
+				{ name: '下载', type: 'bar', stack: 't', data: top.map((h) => h[2]),
+					label: { show: true, position: 'right', color: t.text, fontSize: 11,
+						formatter: (p) => fmt(top[p.dataIndex][1] + top[p.dataIndex][2]) }, itemStyle: { color: COLOR_DOWN, borderRadius: [ 0, 3, 3, 0 ] }, barMaxWidth: 14 }
 			]
 		}));
 	},
@@ -572,38 +627,46 @@ return view.extend({
 	/* ---------- 实时 ---------- */
 
 	liveStart() {
-		if (this.ws || location.protocol == 'https:')
+		if (this.liveSession)
 			return;
-		this.ws = {};
-		this.live = this.live || { t: [], up: [], down: [] };
-
-		callController().then((ctl) => {
-			if (!this.ws)
-				return;
-			const base = 'ws://%s:%d'.format(location.hostname, ctl.port);
-			const q = ctl.secret ? '?token=' + encodeURIComponent(ctl.secret) : '';
-			const open = (path, extra, onmsg) => {
-				const ws = new WebSocket(base + path + q + (extra ? (q ? '&' : '?') + extra : ''));
-				ws.onmessage = (ev) => onmsg(JSON.parse(ev.data));
-				ws.onerror = () => this.liveError('连接 mihomo WebSocket 失败（%s）'.format(path));
-				return ws;
-			};
-			this.ws.traffic = open('/traffic', '', (m) => this.onTraffic(m));
-			this.ws.memory = open('/memory', '', (m) => { this.liveMem = m.inuse; });
-			this.ws.conns = open('/connections', 'interval=2000', (m) => this.onConnections(m));
-		});
+		const session = this.liveSession = {};
+		this.live = { t: [], up: [], down: [] };
+		const start = Date.now();
+		const update = async () => {
+			const requested = Date.now();
+			try {
+				const m = await callLive();
+				if (this.liveSession !== session)
+					return;
+				if (m.at == null) {
+					this.liveDotNode.classList.remove('mt-live');
+					this.liveMsgNode.textContent = Date.now() - start < 4000
+						? '等待采集器返回实时数据…' : '实时采样中断，请检查采集服务和 OpenClash。正在重试…';
+				} else if (session.at !== m.at) {
+					session.at = m.at;
+					this.liveMsgNode.textContent = '总速率按 mihomo 累计流量计算，设备和连接速率按连接快照估算。';
+					this.liveMem = m.memory;
+					this.liveConnCount = m.count;
+					this.onTraffic(m);
+					this.onConnections(m);
+				}
+			} catch (e) {
+				if (this.liveSession === session) {
+					this.liveDotNode.classList.remove('mt-live');
+					this.liveMsgNode.textContent = '实时数据获取失败，正在重试…';
+				}
+			} finally {
+				if (this.liveSession === session)
+					session.timer = setTimeout(update, Math.max(100, 1000 - (Date.now() - requested)));
+			}
+		};
+		update();
 	},
 
 	liveStop() {
-		for (const ws of Object.values(this.ws || {}))
-			ws.close();
-		this.ws = null;
+		clearTimeout(this.liveSession?.timer);
+		this.liveSession = null;
 		this.liveDotNode?.classList.remove('mt-live');
-		this.prevConns = null;
-	},
-
-	liveError(msg) {
-		dom.content(this.liveMsgNode, E('em', { style: 'color:#d1242f' }, msg));
 	},
 
 	onTraffic(m) {
@@ -621,36 +684,8 @@ return view.extend({
 	},
 
 	onConnections(m) {
-		const now = Date.now();
-		const prev = this.prevConns;
-		const next = {};
-		const bySrc = {};
-		const conns = [];
 		const names = this.stats?.names || {};
-
-		for (const c of m.connections || []) {
-			next[c.id] = [ c.upload, c.download ];
-			if (!prev)
-				continue;
-			const p = prev.map[c.id] || [ c.upload, c.download ];
-			const dt = (now - prev.at) / 1000;
-			const ru = Math.max(0, c.upload - p[0]) / dt, rd = Math.max(0, c.download - p[1]) / dt;
-			const md = c.metadata;
-			const inner = md.type == 'Inner';
-			const src = inner ? this.stats?.inner : md.sourceIP;
-			if (!inner) {
-				const s = bySrc[src] = bySrc[src] || { up: 0, down: 0, n: 0 };
-				s.up += ru; s.down += rd; s.n++;
-			}
-			conns.push({ src, inner, host: md.host || md.sniffHost || md.destinationIP, port: md.destinationPort,
-				node: (c.chains || [])[0], rule: c.rulePayload ? '%s(%s)'.format(c.rule, c.rulePayload) : c.rule,
-				up: ru, down: rd, total: c.upload + c.download });
-		}
-		this.prevConns = { at: now, map: next };
-		this.liveConnCount = (m.connections || []).length;
-		if (!prev)
-			return;
-
+		const bySrc = m.devices;
 		const devs = Object.entries(bySrc).sort((a, b) => (b[1].up + b[1].down) - (a[1].up + a[1].down));
 		const maxDev = devs.length ? devs[0][1].up + devs[0][1].down || 1 : 1;
 		const num = 'text-align:right;white-space:nowrap';
@@ -670,7 +705,7 @@ return view.extend({
 			]))
 		])));
 
-		const top = conns.filter((c) => c.up + c.down > 0).sort((a, b) => (b.up + b.down) - (a.up + a.down)).slice(0, 20);
+		const top = m.active;
 		dom.content(this.liveConnNode, E('div', { class: 'mt-table-wrap' }, E('table', { class: 'table' }, [
 			E('tr', { class: 'tr table-titles' }, [
 				E('th', { class: 'th' }, '目标 / 设备'), E('th', { class: 'th' }, '出口 / 规则'),
@@ -714,13 +749,13 @@ return view.extend({
 			tooltip: Object.assign(this.baseOption().tooltip, {
 				trigger: 'axis',
 				formatter: (ps) => '<b>%s</b><br>'.format(ps[0].axisValue) +
-					ps.map((p) => '%s %s　<b>%s</b>'.format(p.marker, p.seriesName, rate(p.value))).join('<br>')
+					ps.map((p) => '%s %s　<b>%s</b>'.format(p.marker, escapeHTML(p.seriesName), rate(p.value))).join('<br>')
 			}),
 			xAxis: Object.assign({ type: 'category', data: this.live.t, boundaryGap: false }, this.axisStyle(), { splitLine: { show: false } }),
 			yAxis: { type: 'value', axisLabel: { color: t.muted, formatter: (v) => rate(v) }, splitLine: { lineStyle: { color: t.line, type: 'dashed' } } },
 			series: [
-				{ name: '上传', type: 'line', data: this.live.up, smooth: true, showSymbol: false, itemStyle: { color: COLOR_UP }, lineStyle: { width: 1.5 }, areaStyle: area(COLOR_UP) },
-				{ name: '下载', type: 'line', data: this.live.down, smooth: true, showSymbol: false, itemStyle: { color: COLOR_DOWN }, lineStyle: { width: 1.5 }, areaStyle: area(COLOR_DOWN) }
+				{ name: '上传', type: 'line', data: this.live.up, smooth: .15, smoothMonotone: 'x', showSymbol: false, itemStyle: { color: COLOR_UP }, lineStyle: { width: 2 }, areaStyle: area(COLOR_UP) },
+				{ name: '下载', type: 'line', data: this.live.down, smooth: .15, smoothMonotone: 'x', showSymbol: false, itemStyle: { color: COLOR_DOWN }, lineStyle: { width: 2 }, areaStyle: area(COLOR_DOWN) }
 			]
 		}));
 	},
@@ -743,6 +778,8 @@ return view.extend({
 		this.trendTitleNode = E('span', {}, '');
 		this.trendNode = E('div', { class: 'mt-chart mt-tall' });
 		this.nodesNode = E('div', { class: 'mt-chart' });
+		this.ringCenter = E('div', { class: 'mt-ring-center' });
+		this.nodeList = E('div', { class: 'mt-list' });
 		this.flowNode = E('div', { class: 'mt-chart' });
 		this.hostsNode = E('div', { class: 'mt-chart mt-tall' });
 		this.tableTitleNode = E('span', {}, '明细');
@@ -754,8 +791,10 @@ return view.extend({
 			...(echarts ? [
 				E('div', { class: 'mt-panel' }, [ E('h4', {}, this.trendTitleNode), this.trendNode ]),
 				E('div', { class: 'mt-grid' }, [
-					this.panel('出口节点占比', this.nodesNode),
-					this.panel('设备 → 出口节点', this.flowNode)
+					this.panel('出口节点占比', E('div', { class: 'mt-donut' }, [
+						E('div', { class: 'mt-ring' }, [ this.nodesNode, this.ringCenter ]), this.nodeList
+					])),
+					this.panel('设备 → 出口节点（前 30 条流向）', this.flowNode)
 				]),
 				this.panel('流量最大的目标', this.hostsNode)
 			] : [ E('p', { style: 'color:#d1242f' }, '图表库加载失败，只显示表格。') ]),
@@ -763,16 +802,14 @@ return view.extend({
 		]);
 
 		this.liveMsgNode = E('div', { class: 'mt-muted', style: 'margin:.3em 0 .8em' },
-			location.protocol == 'https:'
-				? E('em', { style: 'color:#d1242f' }, '当前通过 HTTPS 访问 LuCI，浏览器不允许连接 mihomo 的 ws:// 接口，实时面板不可用。')
-				: '浏览器直连 mihomo 的 WebSocket 接口：速率每秒更新，设备和连接每 2 秒更新；离开本页签即断开。');
+			'等待采集器返回实时数据…');
 		this.liveCardsNode = E('div', { class: 'mt-cards' });
 		this.liveChartNode = E('div', { class: 'mt-chart' });
 		this.liveDevNode = E('div', {}, E('em', { class: 'mt-muted' }, '等待数据…'));
 		this.liveConnNode = E('div', {}, E('em', { class: 'mt-muted' }, '等待数据…'));
 		const liveNode = E('div', {}, [
 			this.liveMsgNode, this.liveCardsNode,
-			echarts ? this.panel('最近 %d 秒速率'.format(LIVE_SECONDS), this.liveChartNode) : '',
+			echarts ? this.panel('最近 %d 次采样速率'.format(LIVE_SECONDS), this.liveChartNode) : '',
 			E('div', { class: 'mt-grid' }, [
 				this.panel('设备实时速率', this.liveDevNode),
 				this.panel('最活跃的连接', this.liveConnNode)
@@ -785,7 +822,7 @@ return view.extend({
 		let active = 'history';
 		try { active = sessionStorage.getItem('mihomo-traffic.tab') == 'live' ? 'live' : 'history'; } catch (e) {}
 
-		// 实时面板只在可见时保持 WebSocket 连接
+		// 实时面板只在可见时轮询
 		// 历史统计在后台期间跳过的轮询，回到前台时补一次
 		const sync = () => {
 			if (active == 'live' && !document.hidden)
